@@ -1,0 +1,7 @@
+PySide6
+subliminal
+ffsubsync
+faster-whisper
+rapidfuzz
+nvidia-cublas-cu12
+nvidia-cudnn-cu12==9.*
