@@ -1,7 +1,10 @@
-PySide6
-subliminal
-ffsubsync
-faster-whisper
-rapidfuzz
-nvidia-cublas-cu12
-nvidia-cudnn-cu12==9.*
+PySide6>=6.12.0
+subliminal>=2.6.0
+ffsubsync>=0.5.1
+faster-whisper>=1.2.1
+RapidFuzz>=3.14.6
+
+# Optional CUDA 12 libraries for GPU-assisted Whisper verification/transcription.
+# Install these only when using NVIDIA CUDA 12:
+# nvidia-cublas-cu12>=12.9.2.10
+# nvidia-cudnn-cu12>=9.28.1.4,<10

@@ -52,6 +52,7 @@ class Result:
     handled: list = field(default_factory=list)      # paths fixed/moved by the resolve step
     fetch_status: str = ""                           # outcome of downloading only
     refetch: list = field(default_factory=list)      # languages that lost their (bad) subtitle
+    raw: object = None                               # the downloaded bytes of a manual import (kept for a re-run)
 
 
 @dataclass

@@ -1,1 +1,1 @@
-"""subfetch - subtitle fetcher (movies + series)."""
+"""Wordsmith - subtitle finder and verifier for movies and series."""

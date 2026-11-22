@@ -18,3 +18,5 @@ ui_preview.png
 .old subdl downloader/
 subfetch/__pycache__/
 subfetch/providers/__pycache__/
+tests/__pycache__/
+

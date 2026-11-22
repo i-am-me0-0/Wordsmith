@@ -24,7 +24,7 @@ DEFAULTS = {
         "remember_rejected": True,
         "removed_folder": "removed",   # bad / replaced subtitles are MOVED to <scanned folder>/removed/...
         "request_delay": 0.6,
-        "config_version": 2,           # bumped when saved defaults must be migrated (see _migrate)
+        "config_version": 3,           # bumped when saved defaults must be migrated (see _migrate)
     },
     "internal": {
         "policy": "any",          # any: skip if the mkv has ANY subtitle track | target: skip only if it
@@ -96,7 +96,8 @@ DEFAULTS = {
                    "extra": ["bsplayer"]},   # keyless extras, added to the list above (unknown names are skipped)
     "transcribe": {                          # generate a subtitle from the audio with Whisper
         "whisper_model": "medium",           # small = fast, medium = good, large-v3 = best (slow on a 1660 Ti)
-        "auto": False,                       # on a Run: nothing found online -> generate one automatically
+        "auto": True,                        # on a Run: nothing found online ("Not found") -> generate one
+        "auto_failed": True,                 # ... and when candidates were found but every one failed / was rejected
         "beam_size": 5,
         "max_line_chars": 42,
         "head_pass": True,                   # re-listen to the opening without the speech detector (a lost first sentence)
@@ -120,7 +121,7 @@ HEADER = (
 )
 
 
-VERSION = 2
+VERSION = 3
 
 
 def _migrate(data, parsed):
@@ -140,6 +141,11 @@ def _migrate(data, parsed):
         anc = data.get("anchors", {})
         if anc.get("min_ratio") == 0.75:
             anc["min_ratio"] = 0.70
+    if ver < 3:
+        tr = data.setdefault("transcribe", {})
+        if tr.get("auto") is False:                    # the old default was off; Whisper is now the safety net
+            tr["auto"] = True
+            notes.append("transcribe.auto off -> on (generate when nothing is found online)")
     data.setdefault("general", {})["config_version"] = VERSION
     return notes
 
@@ -177,6 +183,7 @@ class Config:
     def __init__(self, data, path=CONFIG_PATH):
         self.data = data            # file values (what gets saved)
         self.path = Path(path)
+        self.migrated = None        # notes about values moved to new defaults on load (set by load())
 
     @classmethod
     def load(cls, path=CONFIG_PATH):

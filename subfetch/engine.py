@@ -151,6 +151,12 @@ def run_entry(entry, mode, providers, cfg, ctl, log, stage, rejects, checks, roo
     'check' = re-check the subtitle files that are already there (cache ignored), nothing is fetched,
     moved or changed - the result is only shown. -> status."""
     media = entry.media
+    if mode == "generate":
+        lang = primary_lang(entry, cfg)
+        res = process_transcribe(media, entry.probe, cfg, ctl, log, stage, lang, root)
+        refresh_entry(entry, cfg, checks)
+        entry.status = entry_status(entry, cfg)
+        return entry.status
     if mode == "check":
         refresh_entry(entry, cfg, None)
         todo = [x for x in entry.externals if not x.forced and not x.generated]

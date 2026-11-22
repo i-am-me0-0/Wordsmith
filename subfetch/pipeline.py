@@ -509,15 +509,22 @@ def _fetch_all(job, langs, providers, cfg, ctl, log, stage, rejects, checks, bad
 
 
 # ----------------------------------------------------------------------------- entry points
-def _generate_fallback(job, missing, fetch_status, done, cfg, ctl, log, stage):
-    """Nothing usable was found online for these languages: transcribe the audio instead (setting
-    [transcribe] auto). A language that already has a generated subtitle is left alone.
-    -> (fetch_status, done_langs, note)"""
+def _generate_fallback(job, missing, fetch_status, done, cfg, ctl, log, stage, reasons=None):
+    """Nothing usable was found online for these languages: transcribe the audio instead.
+    reasons = {lang: 'Not found' | other}: 'Not found' (no candidates at all) is governed by
+    [transcribe] auto, a language whose candidates all failed or were rejected by auto_failed.
+    A language that already has a generated subtitle is left alone. -> (fetch_status, done_langs, note)"""
     have = {e.lang for e in list_external(job.media.path) if e.generated}
     made, done = [], list(done)
+    reasons = reasons or {}
     for lang in missing:
         if lang in have:
             continue
+        nothing = reasons.get(lang, "Not found") == "Not found"
+        if not cfg.get("transcribe", "auto" if nothing else "auto_failed", True):
+            continue
+        if not nothing:
+            log(f"  [{lang}] every candidate failed - generating a subtitle from the audio instead")
         ctl.checkpoint()
         try:
             g = generate_subtitle(job, lang, cfg, ctl, log, stage)
@@ -567,11 +574,12 @@ def process_video(media, providers, cfg, ctl, log, stage=lambda s: None, langs=N
                 msgs += m2
                 handled += h2
         fetch_langs = langs + [l for l in refetch if l not in langs]
-        fetch_status, done, cands, detail, _ = _fetch_all(
+        fetch_status, done, cands, detail, fetched = _fetch_all(
             job, fetch_langs, providers, cfg, ctl, log, stage, rejects, checks, bad_sigs)
-        if cfg.get("transcribe", "auto", False):
+        if cfg.get("transcribe", "auto", True) or cfg.get("transcribe", "auto_failed", True):
+            reasons = {l: r.status for l, r in zip(fetch_langs, fetched)}
             fetch_status, done, gen_note = _generate_fallback(
-                job, [l for l in fetch_langs if l not in done], fetch_status, done, cfg, ctl, log, stage)
+                job, [l for l in fetch_langs if l not in done], fetch_status, done, cfg, ctl, log, stage, reasons)
             if gen_note:
                 msgs.append(gen_note)
     finally:

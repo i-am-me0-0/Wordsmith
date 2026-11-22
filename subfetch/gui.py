@@ -33,7 +33,7 @@ def retryable(status):
 class App:
     def __init__(self, root):
         self.root = root
-        root.title("subfetch")
+        root.title("Wordsmith")
         root.geometry("1250x760")
         self.cfg = Config.load()
         g = lambda k, d=None: self.cfg.get("general", k, d)  # noqa: E731

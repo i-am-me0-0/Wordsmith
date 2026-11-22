@@ -1,3 +1,5 @@
+# pyright: reportAttributeAccessIssue=false, reportOptionalMemberAccess=false, reportCallIssue=false, reportArgumentType=false
+# (PySide6 short enum names such as Qt.UserRole work at runtime; the editor stubs only know the long forms)
 """Review dialog for advertising / link lines found in a subtitle file."""
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QHBoxLayout, QHeaderView, QLabel,

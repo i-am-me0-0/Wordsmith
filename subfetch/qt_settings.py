@@ -1,3 +1,5 @@
+# pyright: reportAttributeAccessIssue=false, reportOptionalMemberAccess=false, reportCallIssue=false, reportArgumentType=false
+# (PySide6 short enum names such as Qt.UserRole work at runtime; the editor stubs only know the long forms)
 from PySide6.QtCore import QLocale, Qt, Signal
 from PySide6.QtGui import QDoubleValidator, QIntValidator
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
@@ -40,8 +42,10 @@ PROVIDERS = [
      "osorg = the OpenSubtitles legacy API (hash / IMDb / title search, no login or key). Anonymous use is rate-limited."),
 ]
 GENERATE = [
-    ("transcribe", "auto", "Generate a subtitle when nothing is found online", "bool", None,
-     "During a Run: if no provider has a usable subtitle, transcribe the audio with Whisper. Takes several minutes per video, so it is off by default. The button in the detail panel always works."),
+    ("transcribe", "auto", "Generate when nothing is found online (\"Not found\")", "bool", None,
+     "During a Run: if no provider has any subtitle for a video, transcribe its audio with Whisper (a few minutes per video). It is replaced automatically if a real one turns up later."),
+    ("transcribe", "auto_failed", "Generate when every candidate failed or was rejected", "bool", None,
+     "During a Run: subtitles were found but none was usable (wrong cut, bad sync, failed checks). The transcript is reused if it was already made for the rescue, so this is then nearly instant."),
     ("transcribe", "whisper_model", "Whisper model for generating", "combo", ["tiny", "base", "small", "medium", "large-v3"],
      "medium is the best balance on a GTX 1660 Ti (about 6-8x faster than real time). large-v3 is more accurate but roughly 2x real time."),
     ("transcribe", "beam_size", "Beam size", "int", (1, 10),

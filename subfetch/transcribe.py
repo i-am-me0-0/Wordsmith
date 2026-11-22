@@ -31,7 +31,7 @@ HALLUCINATION_PARTS = ("amara org", "subtitles by", "subscribe to", "captions by
 
 @dataclass
 class GenResult:
-    path: object
+    path: Path
     lang: str            # language of the generated text
     n_cues: int
     note: str

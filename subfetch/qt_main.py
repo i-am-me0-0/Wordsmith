@@ -1,3 +1,5 @@
+# pyright: reportAttributeAccessIssue=false, reportOptionalMemberAccess=false, reportCallIssue=false, reportArgumentType=false
+# (PySide6 short enum names such as Qt.UserRole work at runtime; the editor stubs only know the long forms)
 import sys
 import threading
 import time
@@ -62,7 +64,7 @@ def card():
 class MainWindow(QMainWindow):
     def __init__(self, auto_scan=True):
         super().__init__()
-        self.setWindowTitle("subfetch")
+        self.setWindowTitle("Wordsmith")
         self.resize(1320, 820)
         self.cfg = Config.load()
         self.bus = Bus()
@@ -421,7 +423,8 @@ class MainWindow(QMainWindow):
         a1 = m.addAction(f"Run on {label}  (check existing + fetch missing)", lambda: self.start_run("run", keys, True))
         a2 = m.addAction(f"Check existing subtitles only - {label}", lambda: self.start_run("check", keys))
         a3 = m.addAction(f"Resolve marked problems - {label}", lambda: self.start_run("replace", keys))
-        for a in (a1, a2, a3):
+        a4 = m.addAction(f"Generate with Whisper - {label}", lambda: self.start_run("generate", keys))
+        for a in (a1, a2, a3, a4):
             a.setEnabled(not self.busy and n > 0)
         m.addSeparator()
         m.addAction("Copy file name", lambda: self.copy_text("name"))
@@ -1068,7 +1071,7 @@ class MainWindow(QMainWindow):
     def set_run_state(self, running, paused=False, can_stop=True):
         self.run_btn.setEnabled(not running)
         self.scan_btn.setEnabled(not running)
-        self.pause_btn.setEnabled(running and self.mode in ("run", "replace", "check", "scan"))
+        self.pause_btn.setEnabled(running and self.mode in ("run", "replace", "check", "generate", "scan"))
         self.pause_btn.setText("⏯  Continue" if paused else "⏸  Pause")
         self.stop_btn.setEnabled(running and can_stop)
         self.ads_btn.setEnabled(not running and engine.ad_total(getattr(self, "entries", {}).values()) > 0)
@@ -1101,6 +1104,9 @@ class MainWindow(QMainWindow):
         elif mode == "check":
             todo = [k for k, e in pool.items() if any(not x.forced and not x.generated for x in e.externals)]
             need_providers = False
+        elif mode == "generate":
+            todo = list(pool)
+            need_providers = False
         else:
             todo = [k for k, e in pool.items() if e.problems()]
             need_providers = any(r.status == "bad" for k in todo for r in self.entries[k].problems())
@@ -1110,6 +1116,21 @@ class MainWindow(QMainWindow):
         if not todo:
             QMessageBox.information(self, "Nothing to do", "No videos are waiting for this action.")
             return
+        if mode == "generate":
+            model = cfg.get("transcribe", "whisper_model", "medium")
+            mins = sum(estimate_minutes(self.entries[k].probe.duration, model, "cpu" if str(
+                cfg.get("verify", "device", "auto")).lower() == "cpu" else "cuda")
+                for k in todo if self.entries[k].probe and self.entries[k].probe.duration)
+            have = sum(1 for k in todo if any(not x.generated and not x.forced and x.lang == engine.primary_lang(
+                self.entries[k], cfg) for x in self.entries[k].externals))
+            text = (f"Generate a subtitle from the audio with Whisper '{model}' for {len(todo)} video(s)?\n\n"
+                    + (f"Roughly {mins:.0f} min in total on the GPU (less where a transcript was already made).\n"
+                       if mins else "")
+                    + "Stop cancels. Saved as ...whisper.srt next to each video and replaced automatically "
+                      "when a real subtitle is found."
+                    + (f"\n\nNote: {have} of them already have a real subtitle." if have else ""))
+            if QMessageBox.question(self, "Generate with Whisper", text) != QMessageBox.Yes:
+                return
         if mode == "replace" and keys is None and QMessageBox.question(
                 self, "Resolve marked subtitles",
                 f"{len(todo)} video(s) have bad or out-of-sync subtitles.\n\nOut-of-sync ones are re-timed, "
@@ -1125,7 +1146,8 @@ class MainWindow(QMainWindow):
         self.progress.setValue(0)
         delay = float(cfg.get("general", "request_delay", 0.6))
         root = self.scan_root
-        title = {"run": "Check + fetch", "check": "Check existing", "replace": "Resolve marked"}[mode]
+        title = {"run": "Check + fetch", "check": "Check existing", "replace": "Resolve marked",
+                 "generate": "Generate with Whisper"}[mode]
         self.log(f"=== {title}: {total} video(s) ===")
 
         def work():

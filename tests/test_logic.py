@@ -578,11 +578,12 @@ class GenerateTests(unittest.TestCase):
         self.assertFalse(generated_path(self.media.path, "en").exists())
         self.assertTrue(list((Path(self.tmp.name) / "removed").glob("*.whisper.srt")))
 
-    def test_auto_is_off_by_default(self):
+    def test_auto_can_be_disabled(self):
+        cfg = make_cfg(self.tmp.name, {("transcribe", "auto"): False})
         orig_extract = pipeline.extract_audio
         pipeline.extract_audio = lambda *a, **k: self.job.wav
         self.addCleanup(lambda: setattr(pipeline, "extract_audio", orig_extract))
-        pipeline.process_video(self.media, [], self.cfg, RunControl(), self.log, probe=None, langs=["en"],
+        pipeline.process_video(self.media, [], cfg, RunControl(), self.log, probe=None, langs=["en"],
                                root=Path(self.tmp.name))
         self.assertFalse(generated_path(self.media.path, "en").exists())
 
