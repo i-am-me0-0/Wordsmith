@@ -207,6 +207,17 @@ def unload_transcribers():
         tr.unload()
 
 
+def loaded_models():
+    """[(name, device, compute)] of every Whisper model now resident in memory.
+
+    Only reads the cache, so it is safe from any thread and needs no
+    faster-whisper install. A model is resident from the moment a run loads it
+    until it is unloaded - between videos, while paused, or when the run ends.
+    """
+    return [(t.model_name, t.device, t.compute)
+            for t in list(_transcribers.values()) if t.model is not None]
+
+
 # ----------------------------------------------------------------------------- text tier
 def norm_text(t):
     t = unicodedata.normalize("NFKC", t).casefold()

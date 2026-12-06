@@ -15,6 +15,7 @@ QLabel#h1 { font-size: 17px; font-weight: 600; }
 QLabel#muted { color: #6b7280; }
 QLabel#section { font-weight: 600; color: #374151; font-size: 12px; }
 QLabel#summary { color: #4b5563; }
+QLabel#whisper_chip { font-size: 12px; }
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {
     background: #ffffff; border: 1px solid #d3d8df; border-radius: 6px; padding: 5px 8px;
     selection-background-color: #bfd3ff; }

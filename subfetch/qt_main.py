@@ -5,9 +5,9 @@ import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QUrl, Signal
+from PySide6.QtCore import QObject, Qt, QUrl, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QFileDialog, QFrame, QHBoxLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout,
                                QHeaderView, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
                                QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSplitter, QTableWidget,
                                QTableWidgetItem, QToolButton, QTreeWidget, QTreeWidgetItem,
@@ -27,9 +27,15 @@ from .qt_theme import COLORS, GLYPH, build_style
 from .status import is_problem, status_kind
 from .sync import describe_sync
 from .transcribe import estimate_minutes
-from .verify import unload_transcribers
+from .verify import loaded_models, unload_transcribers
 
 FILTERS = [("all", "All"), ("attention", "Needs attention"), ("missing", "Missing"), ("ok", "OK")]
+
+
+def tint(hex_color, alpha):
+    """'#15803d' + alpha (0-255) -> 'rgba(21,128,61,40)' for the status chip's QSS."""
+    r, g, b = (int(hex_color[i:i + 2], 16) for i in (1, 3, 5))
+    return f"rgba({r},{g},{b},{alpha})"
 
 
 class Bus(QObject):
@@ -82,6 +88,11 @@ class MainWindow(QMainWindow):
         self._build()
         self._connect()
         self.reload_providers()
+        self.refresh_folder_switch()
+        self._chip_timer = QTimer(self)                # the chip follows loads/unloads made inside worker threads
+        self._chip_timer.setInterval(1000)
+        self._chip_timer.timeout.connect(self.refresh_whisper_chip)
+        self._chip_timer.start()
         if auto_scan and Path(self.folder.text()).is_dir():
             self.scan()
 
@@ -99,6 +110,11 @@ class MainWindow(QMainWindow):
         h = QHBoxLayout(head)
         h.setContentsMargins(12, 10, 12, 10)
         h.setSpacing(8)
+        self.folder_switch = QComboBox()
+        self.folder_switch.setObjectName("folder_switch")
+        self.folder_switch.setMaximumWidth(240)
+        self.folder_switch.setToolTip("Switch between the folders saved in Settings, or browse for another one")
+        self.folder_switch.activated.connect(self._on_folder_switch)   # activated = only when the user picks one
         self.folder = QLineEdit(self.cfg.get("general", "folder", ""))
         self.folder.setPlaceholderText("Folder with your movies / series")
         self.folder.returnPressed.connect(self.scan)
@@ -111,15 +127,22 @@ class MainWindow(QMainWindow):
         self.langs.setToolTip("Languages to fetch, e.g.  en, nl")
         gear = QPushButton("⚙  Settings")
         gear.clicked.connect(self.open_settings)
+        self.whisper_chip = QLabel()
+        self.whisper_chip.setObjectName("whisper_chip")
+        self.refresh_whisper_chip()
         h.addWidget(QLabel("Folder"))
+        h.addWidget(self.folder_switch)
         h.addWidget(self.folder, 1)
         h.addWidget(browse)
         h.addWidget(self.scan_btn)
-        h.addSpacing(14)
+        h.addSpacing(40)                              # separate the folder group from Settings and the status chip
+        h.addWidget(self.whisper_chip)
+        h.addSpacing(24)
         h.addWidget(QLabel("Languages"))
         h.addWidget(self.langs)
-        h.addSpacing(6)
+        h.addSpacing(4)
         h.addWidget(gear)
+
         root.addWidget(head)
 
         # body --------------------------------------------------------------
@@ -381,7 +404,10 @@ class MainWindow(QMainWindow):
         return Config({"general": {"languages": self.langs.text()}}, self.cfg.path).languages()
 
     def sync_cfg(self):
-        self.cfg.set("general", "folder", self.folder.text().strip())
+        folder = self.folder.text().strip()
+        self.cfg.set("general", "folder", folder)
+        if folder and not self.cfg.folders():       # first run: the folder in use becomes the remembered one
+            self.cfg.set("general", "folders", [folder])
         self.cfg.set("general", "languages", self.lang_list())
 
     def current_entry(self):
@@ -594,6 +620,7 @@ class MainWindow(QMainWindow):
         if dlg.exec():
             self.langs.setText(", ".join(self.cfg.languages()))
             self.reload_providers()
+            self.refresh_folder_switch()
             if trust_generated != self.cfg.get("external", "trust_generated", True):
                 for e in self.entries.values():
                     decision = decide(e.probe, e.externals, self.cfg)
@@ -640,11 +667,64 @@ class MainWindow(QMainWindow):
         lab = self.settings.test_label
         lab.setText(text if text == "Testing…" or lab.text() == "Testing…" else lab.text() + "\n" + text)
 
+    # ----------------------------------------------------------- whisper status
+    def refresh_whisper_chip(self):
+        """Colour the header chip by which Whisper models are resident in memory."""
+        loaded = loaded_models()
+        color = COLORS["ok"] if loaded else COLORS["internal"]
+        if len(loaded) == 1:
+            name, device, compute = loaded[0]
+            label = "Whisper loaded"
+            tip = (f"Whisper model {name} is in memory ({device}, {compute}).\n"
+                   "It stays loaded between videos so the next one starts faster.")
+        elif loaded:
+            label = f"{len(loaded)} Whisper models loaded"
+            tip = ("These Whisper models are in memory:\n"
+                   + "\n".join(f"  • {name} ({device}, {compute})" for name, device, compute in loaded)
+                   + "\nThey stay loaded between videos so the next one starts faster.")
+        else:
+            label = "Whisper not loaded"
+            tip = ("No Whisper model is in memory right now.\n"
+                   "One is loaded automatically the moment a run needs it, which is why the first "
+                   "video takes longer.")
+        self.whisper_chip.setText(f"●  {label}")
+        self.whisper_chip.setStyleSheet(
+            f"QLabel#whisper_chip {{ background: {tint(color, 22)}; border: 1px solid {tint(color, 90)};"
+            f" border-radius: 9px; padding: 4px 11px; color: {color}; font-weight: 600; }}")
+        self.whisper_chip.setToolTip(tip)
+
     # ------------------------------------------------------------------ scanning
+    def refresh_folder_switch(self):
+        """Rebuild the header dropdown from the folders saved in Settings."""
+        current = self.folder.text().strip()
+        choices = self.cfg.folders()
+        if current and current not in choices:      # a folder picked with Browse… is listed too
+            choices.insert(0, current)
+        self.folder_switch.blockSignals(True)
+        self.folder_switch.clear()
+        for f in choices:
+            self.folder_switch.addItem(f)
+        self.folder_switch.addItem("Browse for another folder…")
+        self.folder_switch.setCurrentIndex(choices.index(current) if current in choices else 0)
+        self.folder_switch.blockSignals(False)
+
+    def _on_folder_switch(self, idx):
+        """A remembered folder was chosen from the dropdown: make it the active one and scan it."""
+        text = self.folder_switch.itemText(idx)
+        if text == "Browse for another folder…":
+            self.browse()
+            self.refresh_folder_switch()            # also fixes the dropdown if the dialog was cancelled
+            return
+        if text and text != self.folder.text().strip():
+            self.folder.setText(text)
+            self.sync_cfg()
+            self.scan()
+
     def browse(self):
         d = QFileDialog.getExistingDirectory(self, "Choose the folder to scan", self.folder.text() or "")
         if d:
             self.folder.setText(d)
+            self.refresh_folder_switch()
             self.scan()
 
     def scan(self):
@@ -655,6 +735,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Folder not found", f"Can't open:\n{folder}")
             return
         self.sync_cfg()
+        self.refresh_folder_switch()
         self.scan_root = folder
         self.tree.clear()
         self.entries.clear()
@@ -1100,6 +1181,7 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ run / pause / stop
     def set_run_state(self, running, can_stop=True):
+        self.refresh_whisper_chip()                   # runs start/stop are when models get loaded or freed
         self.run_btn.setEnabled(not running)
         self.scan_btn.setEnabled(not running)
         self.pause_btn.setEnabled(running and self.mode in ("run", "replace", "check", "generate", "scan"))

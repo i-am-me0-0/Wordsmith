@@ -25,7 +25,7 @@ except ImportError:                                           # test-only stand-
     sys.modules["rapidfuzz"] = fz
 
 from subfetch import adscan, pipeline, textalign, transcribe, verify                       # noqa: E402
-from subfetch.config import DEFAULTS, Config                            # noqa: E402
+from subfetch.config import DEFAULTS, Config, VERSION                   # noqa: E402
 from subfetch.control import RunControl                                 # noqa: E402
 from subfetch.errors import ProviderDisabled                            # noqa: E402
 from subfetch.files import generated_path                               # noqa: E402
@@ -962,6 +962,46 @@ class EntryTests(unittest.TestCase):
             cfg = Config.load(p)
             self.assertFalse(cfg.get("transcribe", "unload_after"))
 
+    def test_folder_list_round_trips_and_is_capped_at_two(self):
+        from subfetch.config import dumps
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "config.toml"
+            p.write_text(dumps({"general": {"folder": r"D:\Movies",
+                                           "folders": [r"D:\Movies", "  ", r"D:\Series", r"D:\Movies", r"E:\Other"],
+                                           "config_version": VERSION}}), encoding="utf-8")
+            cfg = Config.load(p)
+            self.assertEqual(cfg.folders(), [r"D:\Movies", r"D:\Series"])   # trimmed, de-duplicated, max two
+
+    def test_old_config_remembers_the_folder_in_use(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "config.toml"
+            p.write_text("[general]\nconfig_version = 5\nfolder = \"C:\\\\Videos\"\n", encoding="utf-8")
+            cfg = Config.load(p)
+            self.assertEqual(cfg.folders(), [r"C:\Videos"])                  # the active folder is remembered
+            self.assertEqual(cfg.get("general", "config_version"), VERSION)
+            self.assertEqual(Config.load(p).folders(), [r"C:\Videos"])       # the saved list is normalized
+
+    def test_legacy_json_import_seeds_the_folder_list(self):
+        import json
+        import unittest.mock as mock
+        with tempfile.TemporaryDirectory() as tmp:
+            old = Path(tmp) / "old.json"
+            old.write_text(json.dumps({"api_key": "k", "folder": r"D:\TV"}), encoding="utf-8")
+            with mock.patch("subfetch.config.LEGACY_JSON", old):
+                cfg = Config.load(Path(tmp) / "nope" / "config.toml")
+            self.assertEqual(cfg.folders(), [r"D:\TV"])                       # first switcher slot
+            self.assertEqual(cfg.get("general", "folder"), r"D:\TV")
+
+
+    def test_existing_folder_list_survives_migration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "config.toml"
+            p.write_text("[general]\nconfig_version = 5\nfolder = \"C:\\\\Videos\"\n"
+                         "folders = [\"D:\\\\Movies\", \"D:\\\\Series\", \"D:\\\\Other\"]\n", encoding="utf-8")
+            cfg = Config.load(p)
+            self.assertEqual(cfg.folders(), [r"D:\Movies", r"D:\Series"])    # user's list is kept (capped at two)
+            self.assertEqual(cfg.get("general", "folder"), r"C:\Videos")     # ... and the active folder unchanged
+
 
 class SyncStepLocalTests(unittest.TestCase):
     def test_local_fix_marks_an_existing_file_out_of_sync(self):
@@ -1063,6 +1103,53 @@ class FakeModelTests(unittest.TestCase):
         with self.assertRaises(StopRequested):
             self.tr.generate("x.wav", "en", "transcribe", None, ctl)
         self.assertEqual(self.tr.device, "cuda")            # did NOT switch to CPU
+
+
+class LoadedModelsTests(unittest.TestCase):
+    """verify.loaded_models() feeds the header's Whisper status chip."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cfg = make_cfg(self.tmp.name, {("verify", "device"): "cuda"})
+        self._cache = verify._transcribers
+        verify._transcribers = {}
+        self.addCleanup(lambda: setattr(verify, "_transcribers", self._cache))
+
+        class Model:
+            def __init__(s, name, device, compute_type):
+                s.device = device
+
+            def transcribe(s, audio, **kw):
+                return iter(()), SimpleNamespace(duration=30.0)
+
+        mod = types.ModuleType("faster_whisper")
+        mod.WhisperModel = Model
+        self._old = sys.modules.get("faster_whisper")
+        sys.modules["faster_whisper"] = mod
+        self.addCleanup(lambda: sys.modules.__setitem__("faster_whisper", self._old) if self._old
+                        else sys.modules.pop("faster_whisper", None))
+
+    def test_reports_nothing_until_a_model_is_loaded(self):
+        self.assertEqual(verify.loaded_models(), [])
+        verify.get_transcriber(self.cfg, Quiet(), "medium")          # built but never loaded
+        self.assertEqual(verify.loaded_models(), [])
+
+    def test_reports_name_device_and_compute_once_loaded(self):
+        tr = verify.get_transcriber(self.cfg, Quiet(), "medium")
+        tr.generate("x.wav", "en", progress=None, ctl=RunControl())
+        self.assertEqual(verify.loaded_models(), [("medium", "cuda", "int8_float16")])
+        tr.unload()
+        self.assertEqual(verify.loaded_models(), [])
+
+    def test_unload_transcribers_clears_every_cached_model(self):
+        big = verify.get_transcriber(self.cfg, Quiet(), "large-v3")  # generation uses a bigger model
+        small = verify.get_transcriber(self.cfg, Quiet(), "small")
+        for tr in (big, small):
+            tr.generate("x.wav", "en", progress=None, ctl=RunControl())
+        self.assertEqual(sorted(m[0] for m in verify.loaded_models()), ["large-v3", "small"])
+        verify.unload_transcribers()
+        self.assertEqual(verify.loaded_models(), [])
 
 
 if __name__ == "__main__":

@@ -15,7 +15,8 @@ LEGACY_JSON = Path.home() / ".subdl_fetcher.json"
 
 DEFAULTS = {
     "general": {
-        "folder": "",
+        "folder": "",                 # the folder currently in use (also what the app opens with)
+        "folders": [],                # up to two folders remembered in Settings, switchable from the header
         "languages": ["en"],          # 2-letter codes; only these are fetched
         "recursive": True,
         "prefer_hi": False,
@@ -122,7 +123,7 @@ HEADER = (
 )
 
 
-VERSION = 5
+VERSION = 6
 
 
 def _migrate(data, parsed):
@@ -157,6 +158,16 @@ def _migrate(data, parsed):
         if tr.get("unload_after") is True:
             tr["unload_after"] = False
             notes.append("transcribe.unload_after on -> off (reuse Whisper between videos)")
+    if ver < 6:
+        gen = data.setdefault("general", {})
+        cur = str(gen.get("folder", "")).strip()
+        remembered = [str(x).strip() for x in (gen.get("folders") or []) if str(x).strip()]
+        remembered = list(dict.fromkeys(remembered))[:2]
+        if not remembered and cur:                    # nothing saved yet: the folder in use becomes the first one
+            remembered = [cur]
+        gen["folders"] = remembered
+        if remembered:
+            notes.append("general.folders now remembers up to two folders (switch from the header)")
     data.setdefault("general", {})["config_version"] = VERSION
     return notes
 
@@ -223,6 +234,9 @@ class Config:
                 legacy = data["general"].pop("language", None)
                 if isinstance(legacy, str):
                     data["general"]["languages"] = [legacy.lower()]
+                first = str(data["general"].get("folder", "")).strip()
+                if first:
+                    data["general"]["folders"] = [first]   # the switcher's first slot
             except Exception:
                 pass
         cfg = cls(data, path)
@@ -252,6 +266,18 @@ class Config:
 
     def set(self, section, key, value):
         self.data.setdefault(section, {})[key] = value
+
+    def folders(self):
+        """The folders remembered for the header switcher: trimmed, de-duplicated, at most two."""
+        raw = self.get("general", "folders", [])
+        if isinstance(raw, str):
+            raw = [raw]
+        out = []
+        for item in raw:
+            p = str(item or "").strip()
+            if p and p not in out:
+                out.append(p)
+        return out[:2]
 
     def save(self):
         try:

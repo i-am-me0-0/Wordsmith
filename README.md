@@ -15,6 +15,7 @@ Wordsmith is a desktop subtitle finder and verifier for movies and TV series. It
 - Detect ad and website lines in subtitle files.
 - Generate a `.srt` when no usable online subtitle is available.
 - Cache checks and transcripts, then re-use them on later scans.
+- Show in the header whether a Whisper model is currently loaded in memory.
 
 ## Requirements
 
@@ -109,7 +110,7 @@ On first launch, Wordsmith creates a TOML configuration file:
 
 Choose **Settings** to configure:
 
-- folder, languages, and recursive scanning;
+- up to two folders to remember (shown in the header dropdown), languages, and recursive scanning;
 - internal and existing subtitle behavior;
 - whether Whisper-generated subtitles are trusted as satisfying a language (on by default);
 - subtitle providers and credentials;
@@ -127,12 +128,14 @@ OPENSUBTITLES_API_KEY
 
 ## Basic use
 
-1. Enter or browse to a folder containing movies or episodes.
+1. Enter or browse to a folder containing movies or episodes, or pick one of the remembered folders from the dropdown next to it.
 2. Set the languages in the header, for example `en, nl`.
 3. Press **Scan**.
 4. Review items marked Missing, Needs attention, or OK.
 5. Select an item and press **Run** to fetch, align, verify, or fix its subtitles.
 6. Open the log or removed-subtitle folder from the interface if a result needs investigation.
+
+The dropdown lists the folders saved under **Settings → General → Switcher folders** and always ends with **Browse for another folder…**, so a one-off folder can be used without changing what is remembered. The folder currently in use is remembered automatically the first time, and a folder you browsed to is listed too while it stays active.
 
 The app leaves removed subtitle files in a `removed` folder inside the scanned folder by default. It moves bad or replaced files rather than deleting them.
 

@@ -8,6 +8,9 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
 
 # (section, key, label, kind, extra, help)
 GENERAL = [
+    ("general", "folders", "Switcher folders", "folders", None,
+     "Up to two folders the dropdown at the top of the window can switch between. Leave the second blank "
+     "if you only work in one. You can always browse for a folder that is not on this list."),
     ("general", "languages", "Languages", "list", None, "2-letter codes, comma separated (en, nl). Only these are fetched."),
     ("general", "recursive", "Include subfolders", "bool", None, ""),
     ("general", "prefer_hi", "Prefer hearing-impaired (SDH)", "bool", None, ""),
@@ -190,6 +193,17 @@ class SettingsDialog(QDialog):
             w.setCurrentText(str(val))
         elif kind == "list":
             w = QLineEdit(", ".join(val) if isinstance(val, (list, tuple)) else str(val or ""))
+        elif kind == "folders":
+            # two stacked line edits: the remembered folders the header dropdown can switch between
+            w = QWidget()
+            w.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+            box = QVBoxLayout(w)
+            box.setSpacing(6)
+            items = [str(x) for x in (val or [])] if isinstance(val, (list, tuple)) else [str(val or "")]
+            for n, tip in enumerate(("First folder", "Second folder (optional)")):
+                line = QLineEdit(items[n] if n < len(items) else "")
+                line.setPlaceholderText(tip)
+                box.addWidget(line)
         else:
             w = QLineEdit(str(val or ""))
             if kind == "password":
@@ -210,6 +224,8 @@ class SettingsDialog(QDialog):
             elif kind == "list":
                 v = [x.strip().lower() if key == "languages" else x.strip()
                      for x in w.text().replace(";", ",").split(",") if x.strip()]
+            elif kind == "folders":
+                v = [x.text().strip() for x in w.findChildren(QLineEdit) if x.text().strip()][:2]
             else:
                 v = w.text().strip()
             self.cfg.set(section, key, v)
