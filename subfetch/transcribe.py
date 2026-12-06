@@ -271,7 +271,7 @@ def get_transcript(job, spoken, task, cfg, ctl, log, stage):
             if added:
                 log(f"  opening check: recovered/extended {added} line(s) the first pass missed")
     finally:
-        if cfg.get("transcribe", "unload_after", True):
+        if cfg.get("transcribe", "unload_after", True) or ctl.stopped:
             tr.unload()
     log(f"  transcribed in {(time.monotonic() - t0) / 60:.1f} min")
     memo[mkey] = segs

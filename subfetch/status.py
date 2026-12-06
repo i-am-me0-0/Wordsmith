@@ -43,6 +43,8 @@ def is_problem(status):
 
 def status_kind(s):
     """working | internal | missing | attention | unchecked | ok  (drives colours / filters)"""
+    if s.startswith(("Paused", "Pausing", "Stopping", "Stopped")):
+        return "working"
     if s.endswith("…"):
         return "working"
     if s.startswith("Internal"):

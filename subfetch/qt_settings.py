@@ -19,6 +19,8 @@ EXISTING = [
      "any = skip the video if the mkv has any subtitle track. target = only a track in a wanted language. never = ignore tracks."),
     ("internal", "ignore_forced", "Forced-only tracks don't count", "bool", None, "Signs/songs-only tracks are not real subtitles."),
     ("external", "check_existing", "Check existing loose subtitles", "bool", None, "Sanity, sync and verification for every .srt next to a video."),
+    ("external", "trust_generated", "Trust Whisper-generated subtitles", "bool", None,
+     "Treat an existing generated subtitle as satisfying its language, so Run leaves it alone instead of searching and generating again."),
     ("external", "auto_resolve", "Fix problems automatically", "bool", None, "Re-time out-of-sync subtitles, move bad ones to the removed folder, fetch replacements."),
     ("external", "keep_best_only", "Keep only the best subtitle per language", "bool", None, "Best match score, then smallest offset, then most lines. The rest go to the removed folder."),
     ("external", "untagged", "Untagged files (Movie.srt) count as", "combo", ["target", "ignore"], ""),
@@ -53,7 +55,8 @@ GENERATE = [
     ("transcribe", "max_line_chars", "Characters per subtitle line", "int", (20, 80), "Cues are at most two lines."),
     ("transcribe", "head_pass", "Re-listen to the opening", "bool", None, "A second pass over the first 2.5 minutes without the speech detector, to recover a first sentence that was lost under music."),
     ("transcribe", "lead_in", "Show lines early (seconds)", "float", (0.0, 1.0, 0.05), "Whisper's word timing lags the real onset a little. 0.25 s early reads naturally."),
-    ("transcribe", "unload_after", "Free GPU memory afterwards", "bool", None, ""),
+    ("transcribe", "unload_after", "Unload after each transcript", "bool", None,
+     "Free GPU memory after each video instead of reusing the loaded model. Whisper is always unloaded on pause, stop, or run completion."),
 ]
 SYNC = [
     ("sync", "enabled", "Sync with ffsubsync", "bool", None, ""),

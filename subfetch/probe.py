@@ -39,18 +39,26 @@ class ProbeInfo:
 
 
 def parse_ffprobe(data):
+    if not isinstance(data, dict):
+        raise ValueError("ffprobe JSON must contain an object")
     info = ProbeInfo()
     try:
         info.duration = float((data.get("format") or {}).get("duration"))
     except (TypeError, ValueError):
         pass
     for s in data.get("streams") or []:
+        if not isinstance(s, dict):
+            continue
         kind = s.get("codec_type")
         if kind not in ("subtitle", "audio"):
             continue
-        tags = {str(k).lower(): v for k, v in (s.get("tags") or {}).items()}
-        disp = s.get("disposition") or {}
-        title = str(tags.get("title", ""))
+        raw_tags = s.get("tags")
+        tags = {str(k).lower(): v for k, v in raw_tags.items()} if isinstance(raw_tags, dict) else {}
+        disp = s.get("disposition")
+        if not isinstance(disp, dict):
+            disp = {}
+        title = tags.get("title")
+        title = title if isinstance(title, str) else ""
         lang = normalize(tags.get("language"))
         if kind == "subtitle":
             info.subs.append(SubTrack(
@@ -82,7 +90,7 @@ def run_ffprobe(path, ffprobe="ffprobe"):
                             f"{proc.stderr.decode('utf-8', 'replace').strip()[:200]}")
     try:
         return parse_ffprobe(json.loads(proc.stdout.decode("utf-8", "replace")))
-    except ValueError:
+    except (TypeError, ValueError):
         raise SubfetchError("ffprobe returned invalid JSON")
 
 

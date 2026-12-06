@@ -201,6 +201,12 @@ def get_transcriber(cfg, log, model=None):
     return tr
 
 
+def unload_transcribers():
+    """Free all cached Whisper models when a run pauses, stops, or finishes."""
+    for tr in _transcribers.values():
+        tr.unload()
+
+
 # ----------------------------------------------------------------------------- text tier
 def norm_text(t):
     t = unicodedata.normalize("NFKC", t).casefold()

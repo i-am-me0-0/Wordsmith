@@ -24,7 +24,7 @@ DEFAULTS = {
         "remember_rejected": True,
         "removed_folder": "removed",   # bad / replaced subtitles are MOVED to <scanned folder>/removed/...
         "request_delay": 0.6,
-        "config_version": 3,           # bumped when saved defaults must be migrated (see _migrate)
+        "config_version": 5,           # bumped when saved defaults must be migrated (see _migrate)
     },
     "internal": {
         "policy": "any",          # any: skip if the mkv has ANY subtitle track | target: skip only if it
@@ -34,6 +34,7 @@ DEFAULTS = {
     "external": {
         "untagged": "target",     # 'Movie.srt' without a language tag: count as target language | ignore
         "check_existing": True,
+        "trust_generated": True,  # treat Whisper-generated subtitles as good enough to satisfy a language
         "keep_best_only": True,   # keep ONE verified subtitle per language per video (best match, then most lines)
         "auto_resolve": True,     # one pass: re-time out-of-sync, move bad ones to removed/, fetch replacements   # test loose subtitles (sanity + sync + verify); mark the bad ones
         "max_offset_ok": 0.25,    # seconds; a correct subtitle shifted more than this gets re-timed (original -> removed/)
@@ -103,7 +104,7 @@ DEFAULTS = {
         "head_pass": True,                   # re-listen to the opening without the speech detector (a lost first sentence)
         "head_seconds": 150,
         "lead_in": 0.25,                     # show each line this much before Whisper's word onset
-        "unload_after": True,                # free the GPU memory when done
+        "unload_after": False,               # reuse Whisper between videos; unload on pause, stop, or run completion
     },
 }
 
@@ -121,7 +122,7 @@ HEADER = (
 )
 
 
-VERSION = 3
+VERSION = 5
 
 
 def _migrate(data, parsed):
@@ -146,6 +147,16 @@ def _migrate(data, parsed):
         if tr.get("auto") is False:                    # the old default was off; Whisper is now the safety net
             tr["auto"] = True
             notes.append("transcribe.auto off -> on (generate when nothing is found online)")
+    if ver < 4:
+        ext = data.setdefault("external", {})
+        if ext.get("trust_generated") is False:
+            ext["trust_generated"] = True
+            notes.append("external.trust_generated off -> on (reuse generated subtitles)")
+    if ver < 5:
+        tr = data.setdefault("transcribe", {})
+        if tr.get("unload_after") is True:
+            tr["unload_after"] = False
+            notes.append("transcribe.unload_after on -> off (reuse Whisper between videos)")
     data.setdefault("general", {})["config_version"] = VERSION
     return notes
 

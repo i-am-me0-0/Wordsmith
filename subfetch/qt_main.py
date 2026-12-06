@@ -19,7 +19,7 @@ from .config import Config
 from .control import RunControl
 from .errors import StopRequested
 from .files import find_videos
-from .policy import describe_tracks
+from .policy import decide, describe_tracks
 from .probe import ProbeCache
 from .providers import build_providers
 from .qt_settings import SettingsDialog
@@ -27,6 +27,7 @@ from .qt_theme import COLORS, GLYPH, build_style
 from .status import is_problem, status_kind
 from .sync import describe_sync
 from .transcribe import estimate_minutes
+from .verify import unload_transcribers
 
 FILTERS = [("all", "All"), ("attention", "Needs attention"), ("missing", "Missing"), ("ok", "OK")]
 
@@ -36,10 +37,10 @@ class Bus(QObject):
     log = Signal(str)
     scan_row = Signal(object)
     scan_progress = Signal(int, int)
-    scan_done = Signal()
+    scan_done = Signal(str)
     stage = Signal(str, str)
     entry_done = Signal(str)
-    run_progress = Signal(int, int, str)
+    run_progress = Signal(int, int, str, str)
     run_done = Signal(str)
     cands = Signal(str, object)
     manual_done = Signal(str, object, str, bool)
@@ -74,6 +75,10 @@ class MainWindow(QMainWindow):
         self.busy, self.scan_root, self.filter, self.mode = False, None, "all", None
         self.manual_raw = None
         self.settings = None
+        self._active_key, self._active_status = None, ""
+        self.ctl.set_callbacks(
+            lambda: (self.log("Paused."), self.bus.message.emit("Paused")),
+            lambda: (self.log("Continuing."), self.bus.message.emit("Continuing.")))
         self._build()
         self._connect()
         self.reload_providers()
@@ -358,7 +363,7 @@ class MainWindow(QMainWindow):
         b.manual_done.connect(self.on_manual_done)
         b.gen_done.connect(self.on_gen_done)
         b.test_text.connect(self.on_test_text)
-        b.message.connect(lambda m: self.activity.setText(m))
+        b.message.connect(self.on_control_message)
 
     # ------------------------------------------------------------------ small helpers
     def log(self, msg):
@@ -581,6 +586,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Busy", "Stop the current run before changing settings.")
             return
         self.sync_cfg()
+        trust_generated = self.cfg.get("external", "trust_generated", True)
         dlg = SettingsDialog(self.cfg, self)
         self.settings = dlg
         dlg.test_providers.connect(self.test_providers)
@@ -588,6 +594,19 @@ class MainWindow(QMainWindow):
         if dlg.exec():
             self.langs.setText(", ".join(self.cfg.languages()))
             self.reload_providers()
+            if trust_generated != self.cfg.get("external", "trust_generated", True):
+                for e in self.entries.values():
+                    decision = decide(e.probe, e.externals, self.cfg)
+                    e.missing, e.action, e.reason = (list(decision.missing), decision.action,
+                                                     decision.reason)
+                    e.status = engine.entry_status(e, self.cfg)
+                    if e.key in self.items:
+                        self.style_item(self.items[e.key], e.status)
+                self.update_groups()
+                self.refresh_summary()
+                self.apply_filter()
+                if self.current_entry() is not None:
+                    self.on_select()
         self.settings = None
 
     def test_providers(self):
@@ -664,6 +683,8 @@ class MainWindow(QMainWindow):
                 self.log(f"WARNING: internal-subtitle check unavailable - {m}")
 
         def work():
+            scanned = 0
+            stopped = False
             try:
                 for i, p in enumerate(vids):
                     self.ctl.checkpoint()
@@ -672,23 +693,27 @@ class MainWindow(QMainWindow):
                     except Exception as ex:  # noqa: BLE001
                         self.log(f"Could not scan {p.name}: {type(ex).__name__}: {ex}")
                     self.bus.scan_progress.emit(i + 1, len(vids))
+                    scanned = i + 1
             except StopRequested:
+                stopped = True
                 self.log("Scan stopped.")
             finally:
                 cache.save()
-                self.bus.scan_done.emit()
+                state = "Stopped" if stopped else "Scan complete"
+                self.bus.scan_done.emit(f"{state} - {scanned}/{len(vids)} video(s) scanned")
         threading.Thread(target=work, daemon=True).start()
 
     def on_scan_progress(self, n, total):
         self.progress.setValue(n)
-        self.activity.setText(f"Scanning… {n}/{total}")
+        self._set_activity(f"Scanning… {n}/{total}")
 
-    def on_scan_done(self):
+    def on_scan_done(self, status):
         self.busy, self.mode = False, None
+        self._active_key, self._active_status = None, ""
         self.restore_rows()
         self.set_run_state(False)
         self.progress.setValue(0)
-        self.activity.setText("Idle")
+        self.activity.setText(status)
         self.refresh_summary()
         self.tree.expandAll()
         self.update_groups()
@@ -973,17 +998,20 @@ class MainWindow(QMainWindow):
 
         def work():
             try:
-                res = engine.manual_entry(e, self.providers, self.cfg, self.ctl, self.log,
-                                          lambda s: self.bus.stage.emit(e.key, s), what, lang,
-                                          self.checks, self.scan_root, force)
+                with self.ctl.defer_pause():
+                    res = engine.manual_entry(e, self.providers, self.cfg, self.ctl, self.log,
+                                              lambda s: self.bus.stage.emit(e.key, s), what, lang,
+                                              self.checks, self.scan_root, force)
                 self.manual_raw = res.raw
-                self.bus.manual_done.emit(e.key, res, lang, force)
             except StopRequested:
                 self.log("Stopped.")
-                self.bus.manual_done.emit(e.key, None, lang, force)
+                res = None
             except Exception as ex:  # noqa: BLE001
                 self.log(f"Download failed: {ex}")
-                self.bus.manual_done.emit(e.key, None, lang, force)
+                res = None
+            finally:
+                unload_transcribers()
+            self.bus.manual_done.emit(e.key, res, lang, force)
         threading.Thread(target=work, daemon=True).start()
 
     def on_manual_done(self, key, res, lang, forced):
@@ -1038,17 +1066,20 @@ class MainWindow(QMainWindow):
         self.activity.setText("Generating subtitle…")
 
         def work():
+            res, err = None, ""
             try:
-                res = engine.transcribe_entry(e, self.cfg, self.ctl, self.log,
-                                              lambda s: self.bus.stage.emit(e.key, s), lang,
-                                              self.checks, self.scan_root)
-                self.bus.gen_done.emit(e.key, res, "")
+                with self.ctl.defer_pause():
+                    res = engine.transcribe_entry(e, self.cfg, self.ctl, self.log,
+                                                  lambda s: self.bus.stage.emit(e.key, s), lang,
+                                                  self.checks, self.scan_root)
             except StopRequested:
                 self.log("Stopped.")
-                self.bus.gen_done.emit(e.key, None, "")
             except Exception as ex:  # noqa: BLE001
                 self.log(f"Generating failed: {type(ex).__name__}: {ex}")
-                self.bus.gen_done.emit(e.key, None, str(ex))
+                err = str(ex)
+            finally:
+                unload_transcribers()
+            self.bus.gen_done.emit(e.key, res, err)
         threading.Thread(target=work, daemon=True).start()
 
     def on_gen_done(self, key, res, err):
@@ -1068,28 +1099,54 @@ class MainWindow(QMainWindow):
         self.activity.setText(res.status)
 
     # ------------------------------------------------------------------ run / pause / stop
-    def set_run_state(self, running, paused=False, can_stop=True):
+    def set_run_state(self, running, can_stop=True):
         self.run_btn.setEnabled(not running)
         self.scan_btn.setEnabled(not running)
         self.pause_btn.setEnabled(running and self.mode in ("run", "replace", "check", "generate", "scan"))
-        self.pause_btn.setText("⏯  Continue" if paused else "⏸  Pause")
+        if self.ctl.paused:
+            self.pause_btn.setText("⏯  Continue")
+        elif self.ctl.pause_requested:
+            self.pause_btn.setText("⏳  Pausing…")
+        else:
+            self.pause_btn.setText("⏸  Pause")
+        self.pause_btn.setEnabled(self.pause_btn.isEnabled() and not self.ctl.stopped)
         self.stop_btn.setEnabled(running and can_stop)
         self.ads_btn.setEnabled(not running and engine.ad_total(getattr(self, "entries", {}).values()) > 0)
         self.set_detail_buttons()
 
     def toggle_pause(self):
-        if self.ctl.paused:
+        if self.ctl.pause_requested:
             self.ctl.resume()
-            self.set_run_state(True, False)
-            self.activity.setText("Running…")
+            self.set_run_state(True)
+            self._set_activity("Continuing…")
         else:
             self.ctl.pause()
-            self.set_run_state(True, True)
-            self.activity.setText("Pausing after the current step…")
+            self.set_run_state(True)
+            self._set_activity("Pausing after the current step…")
 
     def stop(self):
         self.ctl.stop()
+        self.set_run_state(True)
         self.activity.setText("Stopping after the current step…")
+
+    def _set_activity(self, text):
+        if self.ctl.stopped:
+            text = "Stopping after the current step…"
+        elif self.ctl.pause_requested:
+            text = "Paused" if self.ctl.paused else "Pausing after the current step…"
+        self.activity.setText(text)
+
+    def on_control_message(self, message):
+        if message == "Paused":
+            if self._active_key in self.items:
+                self.style_item(self.items[self._active_key], "Paused")
+            self._set_activity("Paused")
+            self.set_run_state(True)
+        else:
+            if self._active_key in self.items and self._active_status:
+                self.style_item(self.items[self._active_key], self._active_status)
+            self._set_activity("Continuing…")
+            self.set_run_state(True)
 
     def start_run(self, mode, keys=None, force=False):
         """mode: run (check + fix + fetch) | replace (resolve marked) | check (re-check existing files only).
@@ -1152,44 +1209,51 @@ class MainWindow(QMainWindow):
 
         def work():
             done = 0
+            stopped = False
             try:
                 for n, key in enumerate(todo, 1):
-                    self.ctl.checkpoint(
-                        on_pause=lambda: (self.log("Paused."), self.bus.message.emit("Paused")),
-                        on_resume=lambda: self.log("Continuing."))
+                    self.ctl.checkpoint(before_pause=unload_transcribers)
                     e = self.entries[key]
-                    self.bus.run_progress.emit(n - 1, total, engine.display_name(e))
-                    try:
-                        engine.run_entry(e, mode, self.providers, cfg, self.ctl, self.log,
-                                         lambda s, k=key: self.bus.stage.emit(k, s), self.rejects,
-                                         self.checks, root)
-                    except StopRequested:
-                        raise
-                    except Exception as ex:  # noqa: BLE001
-                        self.log(f"ERROR on {engine.display_name(e)}: {type(ex).__name__}: {ex}")
-                        e.status = f"Error: {ex}"[:90]
-                    done = n
-                    self.bus.entry_done.emit(key)
-                    self.bus.run_progress.emit(n, total, engine.display_name(e))
-                    self.ctl.sleep(delay)
+                    self.bus.run_progress.emit(n - 1, total, key, engine.display_name(e))
+                    with self.ctl.defer_pause():
+                        try:
+                            engine.run_entry(e, mode, self.providers, cfg, self.ctl, self.log,
+                                             lambda s, k=key: self.bus.stage.emit(k, s), self.rejects,
+                                             self.checks, root)
+                        except StopRequested:
+                            raise
+                        except Exception as ex:  # noqa: BLE001
+                            self.log(f"ERROR on {engine.display_name(e)}: {type(ex).__name__}: {ex}")
+                            e.status = f"Error: {ex}"[:90]
+                        done = n
+                        self.bus.entry_done.emit(key)
+                        self.bus.run_progress.emit(n, total, "", engine.display_name(e))
+                        self.ctl.sleep(delay)
             except StopRequested:
+                stopped = True
                 self.log("Stopped by user.")
             finally:
-                self.bus.run_done.emit(f"{done}/{total} processed")
+                state = "Stopped" if stopped else "Finished"
+                unload_transcribers()
+                self.bus.run_done.emit(f"{state} - {done}/{total} processed")
         threading.Thread(target=work, daemon=True).start()
 
-    def on_run_progress(self, n, total, label):
+    def on_run_progress(self, n, total, key, label):
         self.progress.setValue(n)
-        if not self.ctl.paused:
-            self.activity.setText(f"{n}/{total}  ·  {label}")
+        self._set_activity(f"{n}/{total}  ·  {label}")
+        self._active_key = key or None
+        self._active_status = label + "…" if key else ""
 
     def on_stage(self, key, text):
         it = self.items.get(key)
         e = self.entries.get(key)
+        status = text if text.endswith("…") else text + "…"
+        self._active_key, self._active_status = key, status
         if it is not None:
-            self.style_item(it, text if text.endswith("…") else text + "…")
+            if not self.ctl.pause_requested and not self.ctl.stopped:
+                self.style_item(it, status)
             if e is not None and self.busy:
-                self.activity.setText(f"{engine.display_name(e)}  ·  {text}")
+                self._set_activity(f"{engine.display_name(e)}  ·  {text}")
 
     def on_entry_done(self, key):
         e, it = self.entries.get(key), self.items.get(key)
@@ -1205,12 +1269,13 @@ class MainWindow(QMainWindow):
 
     def on_run_done(self, text):
         self.busy, self.mode = False, None
+        self._active_key, self._active_status = None, ""
         self.restore_rows()
         self.update_groups()
         self.apply_filter()
         self.set_run_state(False)
-        self.activity.setText(f"Finished - {text}")
-        self.log(f"=== Finished: {text} ===")
+        self.activity.setText(text)
+        self.log(f"=== {text} ===")
         self.refresh_summary()
 
     # ------------------------------------------------------------------ window

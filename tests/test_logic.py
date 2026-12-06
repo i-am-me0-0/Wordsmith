@@ -5,6 +5,7 @@ import difflib
 import gzip
 import json
 import sys
+import threading
 import tempfile
 import types
 import unittest
@@ -30,6 +31,7 @@ from subfetch.errors import ProviderDisabled                            # noqa: 
 from subfetch.files import generated_path                               # noqa: E402
 from subfetch.models import MediaInfo                                   # noqa: E402
 from subfetch.policy import decide                                      # noqa: E402
+from subfetch.probe import parse_ffprobe                                 # noqa: E402
 from subfetch.subparse import Cue, parse_cues, retime_map, write_srt     # noqa: E402
 from subfetch.subs import list_external, parse_tags                     # noqa: E402
 from subfetch.sync import SyncResult                                    # noqa: E402
@@ -67,6 +69,72 @@ class Quiet:
 
     def __call__(self, m):
         self.lines.append(m)
+
+
+class RunControlTests(unittest.TestCase):
+    def test_pause_waits_at_checkpoint_and_notifies(self):
+        ctl = RunControl()
+        paused, resumed, finished = (threading.Event() for _ in range(3))
+        ctl.set_callbacks(paused.set, resumed.set)
+        ctl.pause()
+
+        def work():
+            ctl.checkpoint()
+            finished.set()
+
+        thread = threading.Thread(target=work, daemon=True)
+        thread.start()
+        self.assertTrue(paused.wait(1))
+        self.assertTrue(ctl.paused)
+        self.assertFalse(finished.is_set())
+        ctl.resume()
+        thread.join(1)
+        self.assertFalse(thread.is_alive())
+        self.assertTrue(resumed.is_set())
+        self.assertTrue(finished.is_set())
+
+    def test_stop_releases_a_paused_worker(self):
+        ctl = RunControl()
+        paused = threading.Event()
+        ctl.set_callbacks(paused.set)
+        ctl.pause()
+        result = []
+        from subfetch.errors import StopRequested
+
+        def work():
+            try:
+                ctl.checkpoint()
+            except StopRequested:
+                result.append("stopped")
+
+        thread = threading.Thread(target=work, daemon=True)
+        thread.start()
+        self.assertTrue(paused.wait(1))
+        ctl.stop()
+        thread.join(1)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(result, ["stopped"])
+
+    def test_pause_is_deferred_to_the_video_boundary(self):
+        ctl = RunControl()
+        ctl.pause()
+        finished_video = threading.Event()
+        with ctl.defer_pause():
+            ctl.checkpoint()
+            finished_video.set()
+        self.assertTrue(finished_video.is_set())
+
+        unloaded = threading.Event()
+        paused = threading.Event()
+        ctl.set_callbacks(paused.set)
+        thread = threading.Thread(
+            target=lambda: ctl.checkpoint(before_pause=unloaded.set), daemon=True)
+        thread.start()
+        self.assertTrue(unloaded.wait(1))
+        self.assertTrue(paused.wait(1))
+        ctl.resume()
+        thread.join(1)
+        self.assertFalse(thread.is_alive())
 
 
 class CueBuildingTests(unittest.TestCase):
@@ -124,9 +192,24 @@ class GeneratedFileTests(unittest.TestCase):
             generated_path(m.path, "en").write_text("x")
             ext = list_external(m.path)
             self.assertEqual([(e.lang, e.generated) for e in ext], [("en", True)])
-            dec = decide(None, ext, make_cfg(tmp))
+            dec = decide(None, ext, make_cfg(tmp, {("external", "trust_generated"): False}))
             self.assertEqual(dec.missing, ["en"])            # a generated subtitle never satisfies the language
             self.assertEqual(dec.check, [])                  # and is not 'checked'
+            trusted = make_cfg(tmp, {("external", "trust_generated"): True})
+            self.assertEqual(decide(None, ext, trusted).missing, [])
+            self.assertTrue(make_cfg(tmp).get("external", "trust_generated"))
+
+
+class ProbeMetadataTests(unittest.TestCase):
+    def test_unicode_track_titles_and_null_metadata(self):
+        info = parse_ffprobe({"streams": [
+            {"codec_type": "subtitle", "codec_name": "subrip",
+             "tags": {"title": "日本語 中文", "language": "jpn"}},
+            {"codec_type": "audio", "codec_name": "aac", "tags": None, "disposition": None},
+        ]})
+        self.assertEqual(info.subs[0].title, "日本語 中文")
+        self.assertEqual(info.subs[0].lang, "ja")
+        self.assertEqual(info.audio[0].title, "")
 
 
 class SyncStepTests(unittest.TestCase):
@@ -531,8 +614,13 @@ class GenerateTests(unittest.TestCase):
         self.assertEqual(g.path, generated_path(self.media.path, "en"))
         cues = parse_cues(g.path.read_bytes(), ".srt")
         self.assertGreaterEqual(len(cues), 40)
-        self.assertTrue(self.fake.unloaded)
+        self.assertFalse(self.fake.unloaded)                      # the cached model is reused by default
         self.assertEqual(self.fake.args, ("en", "transcribe"))
+
+    def test_unload_after_each_transcript_can_be_enabled(self):
+        self.cfg.set("transcribe", "unload_after", True)
+        transcribe.generate_subtitle(self.job, "en", self.cfg, RunControl(), self.log, lambda s: None)
+        self.assertTrue(self.fake.unloaded)
 
     def test_foreign_audio_is_translated_for_english(self):
         self.fake.lang = "ja"
@@ -586,6 +674,16 @@ class GenerateTests(unittest.TestCase):
         pipeline.process_video(self.media, [], cfg, RunControl(), self.log, probe=None, langs=["en"],
                                root=Path(self.tmp.name))
         self.assertFalse(generated_path(self.media.path, "en").exists())
+
+    def test_fallback_generation_failure_is_in_result_status(self):
+        from subfetch.errors import SubfetchError
+        orig = pipeline.generate_subtitle
+        pipeline.generate_subtitle = lambda *a, **k: (_ for _ in ()).throw(
+            SubfetchError("Whisper found too little speech (3 lines)"))
+        self.addCleanup(lambda: setattr(pipeline, "generate_subtitle", orig))
+        res = pipeline.process_video(self.media, [], self.cfg, RunControl(), self.log, probe=None,
+                                     langs=["en"], root=Path(self.tmp.name))
+        self.assertIn("Whisper found too little speech", res.status)
 
 
 class ProviderTests(unittest.TestCase):
@@ -783,7 +881,7 @@ class EntryTests(unittest.TestCase):
             m = make_media(tmp)
             gp = generated_path(m.path, "en")
             gp.write_text("x")
-            cfg = make_cfg(tmp)
+            cfg = make_cfg(tmp, {("external", "trust_generated"): False})
             entry = engine.scan_entry(0, m.path, Path(tmp), cfg, SimpleNamespace(get=lambda *a: None),
                                       SimpleNamespace(get=lambda *a: None))
             self.assertTrue(entry.status.startswith("Generated"))
@@ -846,6 +944,23 @@ class EntryTests(unittest.TestCase):
             old["general"].pop("config_version", None)
             p.write_text(dumps(old), encoding="utf-8")
             self.assertEqual(Config.load(p).get("external", "max_offset_ok"), 0.8)
+
+    def test_generated_trust_default_migrates_on(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "config.toml"
+            p.write_text("[general]\nconfig_version = 3\n[external]\ntrust_generated = false\n",
+                         encoding="utf-8")
+            cfg = Config.load(p)
+            self.assertTrue(cfg.get("external", "trust_generated"))
+
+    def test_whisper_is_kept_loaded_by_default_and_migrated(self):
+        self.assertFalse(make_cfg(".").get("transcribe", "unload_after"))
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "config.toml"
+            p.write_text("[general]\nconfig_version = 4\n[transcribe]\nunload_after = true\n",
+                         encoding="utf-8")
+            cfg = Config.load(p)
+            self.assertFalse(cfg.get("transcribe", "unload_after"))
 
 
 class SyncStepLocalTests(unittest.TestCase):

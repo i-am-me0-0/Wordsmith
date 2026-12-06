@@ -36,13 +36,15 @@ def decide(probe, externals, cfg):
             elif t.lang is None and untagged == "target":
                 covered.add(langs[0])
 
-    # generated (Whisper) subtitles are a fallback: they neither count as covering a language nor get checked
+    generated = [e for e in externals if e.generated]
     externals = [e for e in externals if not (ignore_forced and e.forced) and not e.generated]
     for e in externals:
         if e.lang:
             covered.add(e.lang)
         elif untagged == "target":
             covered.add(langs[0])
+    if cfg.get("external", "trust_generated", False):
+        covered.update(e.lang for e in generated if e.lang)
 
     missing = [l for l in langs if l not in covered]
     if policy == "target" and tracks and not missing:

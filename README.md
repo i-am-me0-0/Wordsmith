@@ -111,6 +111,7 @@ Choose **Settings** to configure:
 
 - folder, languages, and recursive scanning;
 - internal and existing subtitle behavior;
+- whether Whisper-generated subtitles are trusted as satisfying a language (on by default);
 - subtitle providers and credentials;
 - ffsubsync and Whisper options;
 - verification and ad/link detection.
