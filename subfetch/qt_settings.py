@@ -19,7 +19,8 @@ GENERAL = [
 ]
 EXISTING = [
     ("internal", "policy", "Internal subtitle tracks", "combo", ["any", "target", "never"],
-     "any = skip the video if the mkv has any subtitle track. target = only a track in a wanted language. never = ignore tracks."),
+     "any = skip the video if the mkv has any subtitle track. target = only a track in a wanted language; "
+     "an untagged track counts as the first wanted language. never = ignore tracks."),
     ("internal", "ignore_forced", "Forced-only tracks don't count", "bool", None, "Signs/songs-only tracks are not real subtitles."),
     ("external", "check_existing", "Check existing loose subtitles", "bool", None, "Sanity, sync and verification for every .srt next to a video."),
     ("external", "trust_generated", "Trust Whisper-generated subtitles", "bool", None,

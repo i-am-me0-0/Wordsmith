@@ -19,7 +19,7 @@ from .config import Config
 from .control import RunControl
 from .errors import StopRequested
 from .files import find_videos
-from .policy import decide, describe_tracks
+from .policy import describe_tracks
 from .probe import ProbeCache
 from .providers import build_providers
 from .qt_settings import SettingsDialog
@@ -612,7 +612,6 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Busy", "Stop the current run before changing settings.")
             return
         self.sync_cfg()
-        trust_generated = self.cfg.get("external", "trust_generated", True)
         dlg = SettingsDialog(self.cfg, self)
         self.settings = dlg
         dlg.test_providers.connect(self.test_providers)
@@ -621,20 +620,19 @@ class MainWindow(QMainWindow):
             self.langs.setText(", ".join(self.cfg.languages()))
             self.reload_providers()
             self.refresh_folder_switch()
-            if trust_generated != self.cfg.get("external", "trust_generated", True):
-                for e in self.entries.values():
-                    decision = decide(e.probe, e.externals, self.cfg)
-                    e.missing, e.action, e.reason = (list(decision.missing), decision.action,
-                                                     decision.reason)
-                    e.status = engine.entry_status(e, self.cfg)
-                    if e.key in self.items:
-                        self.style_item(self.items[e.key], e.status)
-                self.update_groups()
-                self.refresh_summary()
-                self.apply_filter()
-                if self.current_entry() is not None:
-                    self.on_select()
+            self.refresh_decisions()
         self.settings = None
+
+    def refresh_decisions(self):
+        for e in self.entries.values():
+            engine.refresh_decision(e, self.cfg, self.checks)
+            if e.key in self.items:
+                self.style_item(self.items[e.key], e.status)
+        self.update_groups()
+        self.refresh_summary()
+        self.apply_filter()
+        if self.current_entry() is not None:
+            self.on_select()
 
     def test_providers(self):
         self.reload_providers_quiet()
@@ -1235,6 +1233,8 @@ class MainWindow(QMainWindow):
         keys = only these videos (the selection); force = run even if the video looks finished."""
         if self.busy:
             return
+        self.sync_cfg()
+        self.refresh_decisions()
         cfg = self.cfg
         pool = {k: self.entries[k] for k in keys if k in self.entries} if keys is not None else self.entries
         if mode == "run":
@@ -1276,7 +1276,6 @@ class MainWindow(QMainWindow):
                 "bad ones are moved to the removed folder and replaced by a verified download. "
                 "Nothing is deleted. Continue?") != QMessageBox.Yes:
             return
-        self.sync_cfg()
         self.busy, self.mode = True, mode
         self.ctl.reset()
         self.set_run_state(True)

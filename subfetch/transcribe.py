@@ -302,7 +302,7 @@ def _detect_language(job, tr, total, log):
 def generate_subtitle(job, lang, cfg, ctl, log, stage):
     """Transcribe the whole video and write Movie.<lang>.whisper.srt. -> GenResult.
     lang = the language that is wanted. Audio in that language is transcribed; English is wanted from
-    foreign audio -> Whisper translates; any other mismatch -> a subtitle in the audio language."""
+    foreign audio -> Whisper translates. Whisper cannot translate into non-English target languages."""
     wav = job.audio_ref(stage)
     if wav is None:
         raise SubfetchError("no audio could be extracted from this video")
@@ -322,7 +322,9 @@ def generate_subtitle(job, lang, cfg, ctl, log, stage):
         if lang == "en":
             task, note = "translate", f"translated from {audio_lang}"
         else:
-            out_lang, note = audio_lang, f"audio is {audio_lang}, so the subtitle is in {audio_lang}"
+            raise SubfetchError(
+                f"Whisper can translate into English, but not into [{lang}] "
+                f"(audio language detected as [{audio_lang}])")
     log(f"[{job.media.label}] generating a subtitle with Whisper '{model}' ({task}, audio {audio_lang or '?'})")
     t0 = time.monotonic()
     segs = get_transcript(job, spoken, task, cfg, ctl, log, stage)

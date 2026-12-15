@@ -199,6 +199,27 @@ class GeneratedFileTests(unittest.TestCase):
             self.assertEqual(decide(None, ext, trusted).missing, [])
             self.assertTrue(make_cfg(tmp).get("external", "trust_generated"))
 
+    def test_internal_untagged_track_counts_as_first_target(self):
+        from subfetch.probe import ProbeInfo, SubTrack
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = make_cfg(tmp, {("general", "languages"): ["nl"],
+                                 ("internal", "policy"): "target",
+                                 ("external", "untagged"): "ignore"})
+            probe = ProbeInfo(subs=[SubTrack(index=1, codec="subrip")])
+            dec = decide(probe, [], cfg)
+            self.assertEqual(dec.action, "skip_internal")
+            self.assertEqual(dec.missing, [])
+
+    def test_internal_track_in_other_language_does_not_satisfy_target(self):
+        from subfetch.probe import ProbeInfo, SubTrack
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = make_cfg(tmp, {("general", "languages"): ["nl"],
+                                 ("internal", "policy"): "target"})
+            probe = ProbeInfo(subs=[SubTrack(index=1, codec="subrip", lang="en")])
+            dec = decide(probe, [], cfg)
+            self.assertEqual(dec.action, "fetch")
+            self.assertEqual(dec.missing, ["nl"])
+
 
 class ProbeMetadataTests(unittest.TestCase):
     def test_unicode_track_titles_and_null_metadata(self):
@@ -629,11 +650,12 @@ class GenerateTests(unittest.TestCase):
         self.assertEqual(g.lang, "en")
         self.assertIn("translated", g.note)
 
-    def test_other_language_mismatch_is_labelled_with_the_audio_language(self):
-        self.fake.lang = "ja"
-        g = transcribe.generate_subtitle(self.job, "nl", self.cfg, RunControl(), self.log, lambda s: None)
-        self.assertEqual(g.lang, "ja")
-        self.assertTrue(g.path.name.endswith(".ja.whisper.srt"))
+    def test_whisper_does_not_save_a_wrong_language_fallback(self):
+        from subfetch.errors import SubfetchError
+        self.fake.lang = "en"
+        with self.assertRaisesRegex(SubfetchError, "but not into \\[nl\\]"):
+            transcribe.generate_subtitle(self.job, "nl", self.cfg, RunControl(), self.log, lambda s: None)
+        self.assertFalse(generated_path(self.media.path, "en").exists())
 
     def test_stop_discards_everything(self):
         ctl = RunControl()
@@ -854,6 +876,26 @@ class LocalSyncTests(unittest.TestCase):
 
 
 class EntryTests(unittest.TestCase):
+    def test_refresh_decision_uses_all_languages_after_settings_change(self):
+        from subfetch import engine
+        from subfetch.probe import ProbeInfo, SubTrack
+        with tempfile.TemporaryDirectory() as tmp:
+            media = make_media(tmp)
+            generated_path(media.path, "en").write_text("English fallback")
+            cfg = make_cfg(tmp)
+            probe = ProbeInfo(subs=[SubTrack(index=1, codec="subrip", lang="en")])
+            entry = engine.scan_entry(
+                0, media.path, Path(tmp), cfg, None,
+                SimpleNamespace(get=lambda *a: probe))
+            self.assertEqual(entry.missing, [])
+
+            cfg.set("general", "languages", ["nl", "fr"])
+            cfg.set("internal", "policy", "target")
+            engine.refresh_decision(entry, cfg, None)
+
+            self.assertEqual(entry.missing, ["nl", "fr"])
+            self.assertEqual(entry.action, "fetch")
+
     def test_remove_external_moves_never_deletes_and_updates_status(self):
         from subfetch import engine
         from subfetch.cache import CheckCache

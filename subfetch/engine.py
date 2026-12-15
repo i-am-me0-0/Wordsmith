@@ -128,6 +128,21 @@ def scan_entry(i, path, root, cfg, checks, probe_cache, warn=lambda m: None):
     return e
 
 
+def refresh_decision(entry, cfg, checks):
+    """Recalculate targets and external checks after settings change, using the existing inventory."""
+    dec = decide(entry.probe, entry.externals, cfg)
+    entry.missing, entry.action, entry.reason = list(dec.missing), dec.action, dec.reason
+
+    known = {r.path: r for r in entry.check_results}
+    entry.check_results, entry.to_check = [], []
+    if cfg.get("external", "check_existing", True):
+        for ex in dec.check:
+            r = known.get(ex.path) or _cached(checks, ex, cfg)
+            (entry.check_results if r else entry.to_check).append(r or ex)
+    entry.status = entry_status(entry, cfg)
+    return entry
+
+
 def refresh_entry(entry, cfg, checks):
     """Re-read the subtitle files on disk; merge with known / cached check results."""
     entry.externals = list_external(entry.media.path)

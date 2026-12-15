@@ -33,7 +33,7 @@ def decide(probe, externals, cfg):
         for t in tracks:
             if t.lang in langs:
                 covered.add(t.lang)
-            elif t.lang is None and untagged == "target":
+            elif t.lang is None:
                 covered.add(langs[0])
 
     generated = [e for e in externals if e.generated]
